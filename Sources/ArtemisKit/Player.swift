@@ -829,8 +829,7 @@ public final class ArtemisPlayer: ArtemisHost {
             }
             return nil
         case "pngComments":
-            let data = (try? fileSystem.data(first)) ?? (first.hasPrefix("/") ? FileManager.default.contents(atPath: first) : nil)
-                ?? FileManager.default.contents(atPath: resolveSavePath(first).path)
+            let data = (try? fileSystem.data(first)) ?? resolveSavePath(first).flatMap { FileManager.default.contents(atPath: $0.path) }
             return data.map { Self.pngComments($0).flatMap { [$0.key, $0.value] }.joined(separator: us) }
         case "bindSurface":
             _ = stage.image(first)
@@ -1089,18 +1088,16 @@ public final class ArtemisPlayer: ArtemisHost {
         case "file":
             switch tag["command"] {
             case "copy":
-                if let src = tag["src"], let dst = tag["dst"] {
-                    let data = (try? fileSystem.data(src)) ?? FileManager.default.contents(atPath: resolveSavePath(src).path)
-                    let target = resolveSavePath(dst)
+                if let src = tag["src"], let dst = tag["dst"], let target = resolveSavePath(dst) {
+                    let data = (try? fileSystem.data(src)) ?? resolveSavePath(src).flatMap { FileManager.default.contents(atPath: $0.path) }
                     try? FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
                     try? data?.write(to: target, options: .atomic)
                 }
             case "delete":
                 // Only inside the save folder: games delete their own temporary saves.
-                if let target = tag["target"] {
-                    let url = resolveSavePath(target).standardizedFileURL
-                    let root = resolveSavePath(".").standardizedFileURL.path
-                    if url.path.hasPrefix(root) { try? FileManager.default.removeItem(at: url) }
+                if let target = tag["target"], let url = resolveSavePath(target),
+                   url.path != saveRoot.standardizedFileURL.path {
+                    try? FileManager.default.removeItem(at: url)
                 }
             default:
                 break
@@ -1261,7 +1258,9 @@ public final class ArtemisPlayer: ArtemisHost {
             if let screenshot, let file = tag["file"] {
                 // The engine adds .png (save screens look for "<name>.png").
                 let name = (file as NSString).pathExtension.isEmpty ? file + ".png" : file
-                writePNG(screenshot, to: resolveSavePath(name), width: tag["width"].flatMap(Int.init), height: tag["height"].flatMap(Int.init))
+                if let url = resolveSavePath(name) {
+                    writePNG(screenshot, to: url, width: tag["width"].flatMap(Int.init), height: tag["height"].flatMap(Int.init))
+                }
             }
         case "exec":
             switch tag["command"] {
@@ -1705,10 +1704,11 @@ public final class ArtemisPlayer: ArtemisHost {
 
     // MARK: Saves
 
-    private func resolveSavePath(_ file: String) -> URL {
-        if file.hasPrefix("/") { return URL(fileURLWithPath: file) }
-        let root = savePath ?? fileSystem.gameRoot.appendingPathComponent("savedata", isDirectory: true)
-        return root.appendingPathComponent(file)
+    private var saveRoot: URL { savePath ?? fileSystem.gameRoot.appendingPathComponent("savedata", isDirectory: true) }
+
+    /// A file the game names in the save folder; nil when the name would leave it.
+    private func resolveSavePath(_ file: String) -> URL? {
+        containedSavePath(file, in: saveRoot)
     }
 
     private func waitName(_ wait: Wait) -> String {
@@ -1736,7 +1736,10 @@ public final class ArtemisPlayer: ArtemisHost {
     private func save(to file: String) -> Bool {
         interpreter.callLuaEvent("onSave")
         let state = checkpoint ?? captureState(wait: savedWaits.first ?? wait)
-        let url = resolveSavePath(file)
+        guard let url = resolveSavePath(file) else {
+            record("save failed: \(file) is outside the save folder")
+            return false
+        }
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode(state).write(to: url, options: .atomic)
@@ -1751,9 +1754,8 @@ public final class ArtemisPlayer: ArtemisHost {
 
     /// Restores a save. Returns whether it worked (the script then waits where the save was).
     private func load(from file: String, transition: ArtemisTag?) -> Bool {
-        let url = resolveSavePath(file)
-        guard let data = try? Data(contentsOf: url), let state = try? JSONDecoder().decode(ArtemisSaveState.self, from: data) else {
-            record("load failed: no save at \(url.lastPathComponent)")
+        guard let url = resolveSavePath(file), let data = try? Data(contentsOf: url), let state = try? JSONDecoder().decode(ArtemisSaveState.self, from: data) else {
+            record("load failed: no save at \((file as NSString).lastPathComponent)")
             return false
         }
         guard restore(state, transition: transition) else { return false }
@@ -1801,10 +1803,10 @@ public final class ArtemisPlayer: ArtemisHost {
         return true
     }
 
-    private var globalsURL: URL { resolveSavePath("global.json") }
+    private var globalsURL: URL { saveRoot.appendingPathComponent("global.json") }
 
     private func loadGlobals() {
-        if let data = try? Data(contentsOf: resolveSavePath("read.json")),
+        if let data = try? Data(contentsOf: saveRoot.appendingPathComponent("read.json")),
            let positions = try? JSONDecoder().decode([String].self, from: data) {
             readPositions = Set(positions)
         }
@@ -1831,7 +1833,7 @@ public final class ArtemisPlayer: ArtemisHost {
     }
 
     private func writeGlobals() {
-        try? JSONEncoder().encode(Array(readPositions).sorted()).write(to: resolveSavePath("read.json"), options: .atomic)
+        try? JSONEncoder().encode(Array(readPositions).sorted()).write(to: saveRoot.appendingPathComponent("read.json"), options: .atomic)
         let globals = interpreter.variables.filter { Self.isPersistent($0.key) }
         try? FileManager.default.createDirectory(at: globalsURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? JSONEncoder().encode(globals).write(to: globalsURL, options: .atomic)

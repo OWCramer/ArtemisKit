@@ -129,3 +129,17 @@ extension ArtemisMessages {
         restoreStack(current: current, stack: stack)
     }
 }
+
+/// A file the game names in its save folder: relative to `root`, or an absolute path inside it
+/// (games build paths from `s.savepath`). Standardized; nil when `..` or an absolute path
+/// would leave the folder.
+func containedSavePath(_ file: String, in root: URL) -> URL? {
+    let base = root.standardizedFileURL
+    let candidate = (file.hasPrefix("/") ? URL(fileURLWithPath: file) : base.appendingPathComponent(file)).standardizedFileURL
+    var rootPath = base.path
+    while rootPath.count > 1, rootPath.hasSuffix("/") { rootPath.removeLast() }
+    guard rootPath.count > 1 else { return nil }
+    let path = candidate.path
+    guard path == rootPath || path.hasPrefix(rootPath + "/") else { return nil }
+    return candidate
+}

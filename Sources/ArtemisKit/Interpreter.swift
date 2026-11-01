@@ -733,9 +733,9 @@ public final class ArtemisInterpreter {
             return value(of: target) != nil ? "1" : "0"
         case "file_exist", "file_exists":
             var file = tag["file"] ?? ""
-            // save="1": relative to the save folder. Otherwise game files, or absolute paths.
+            // save="1": relative to the save folder. Otherwise game files, or absolute paths in it.
             if tag["save"] == "1", !file.hasPrefix("/"), let root = value(of: "s.savepath") { file = root + "/" + file }
-            let exists = fileSystem.file(file) != nil || (file.hasPrefix("/") && FileManager.default.fileExists(atPath: file))
+            let exists = fileSystem.file(file) != nil || saveFolderPath(file).map { FileManager.default.fileExists(atPath: $0) } == true
             return exists ? "1" : "0"
         case "os":
             return reportedOS
@@ -863,7 +863,8 @@ public final class ArtemisInterpreter {
             // A file's modification time, formatted (yyyy/MM/dd, hh:mm:ss), or `noexist`.
             var file = tag["file"] ?? ""
             if tag["save"] == "1", !file.hasPrefix("/"), let root = value(of: "s.savepath") { file = root + "/" + file }
-            guard let date = (try? FileManager.default.attributesOfItem(atPath: file))?[.modificationDate] as? Date else {
+            guard let path = saveFolderPath(file),
+                  let date = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date else {
                 return tag["noexist"] ?? "0"
             }
             let formatter = DateFormatter()
@@ -1009,7 +1010,7 @@ public final class ArtemisInterpreter {
             // Absolute paths are files on disk: the save folder (`s.savepath`), whose saves
             // the newer generation checks before listing a slot.
             let path = arguments.first ?? ""
-            if path.hasPrefix("/") { return FileManager.default.fileExists(atPath: path) ? "1" : "0" }
+            if path.hasPrefix("/") { return saveFolderPath(path).map { FileManager.default.fileExists(atPath: $0) } == true ? "1" : "0" }
             return fileSystem.file(path) != nil ? "1" : "0"
         case "magicPath":
             fileSystem.setMagicPath(arguments.first ?? "", to: arguments.count > 1 ? arguments[1] : "")
@@ -1017,6 +1018,13 @@ public final class ArtemisInterpreter {
         default:
             return host?.luaQuery(name, arguments, interpreter: self)
         }
+    }
+
+    /// An absolute path the game looks at on disk, which may only be in the save folder
+    /// (`s.savepath`); nil otherwise.
+    private func saveFolderPath(_ file: String) -> String? {
+        guard file.hasPrefix("/"), let root = value(of: "s.savepath"), root.hasPrefix("/") else { return nil }
+        return containedSavePath(file, in: URL(fileURLWithPath: root, isDirectory: true))?.path
     }
 
     /// Runs the game's `e:setEventFilter` function before an event fires: false when the
