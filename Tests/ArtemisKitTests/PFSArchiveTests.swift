@@ -92,6 +92,14 @@ private func temporaryFolder() throws -> URL {
         #expect(throws: PFSArchive.Failure.notAnArchive) { try PFSArchive(url: url) }
     }
 
+    @Test func refusesAHugeEntryCount() throws {
+        // A header claiming 4 billion entries with an 8-byte index: refused, not reserved.
+        let folder = try temporaryFolder()
+        let url = folder.appendingPathComponent("root.pfs")
+        try (Data("pf6".utf8) + u32(8) + u32(0xFFFF_FFFF) + u32(0)).write(to: url)
+        #expect(throws: PFSArchive.Failure.truncatedIndex) { try PFSArchive(url: url) }
+    }
+
     @Test func updatesOverrideAndPatchWins() throws {
         let game = try temporaryFolder()
         let patch = try temporaryFolder()

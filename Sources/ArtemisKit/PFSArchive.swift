@@ -68,7 +68,8 @@ public final class PFSArchive: @unchecked Sendable {
         // `index` starts at file offset 7; the count is its first 4 bytes.
         var position = 4
         var entries: [Entry] = []
-        entries.reserveCapacity(count)
+        // Each entry takes at least 16 bytes of the index, so a count past that is a bad header.
+        entries.reserveCapacity(min(count, index.count / 16))
         for _ in 0 ..< count {
             guard position + 4 <= index.count else { throw Failure.truncatedIndex }
             let nameLength = Int(Self.u32(index, position))
