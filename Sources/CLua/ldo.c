@@ -274,7 +274,9 @@ int luaD_precall (lua_State *L, StkId func, int nresults) {
     CallInfo *ci;
     StkId st, base;
     Proto *p = cl->p;
-    luaD_checkstack(L, p->maxstacksize);
+    /* Artemis (Shiori): CVE-2014-5461 fix (lua.org bugs, 5.2.2 #6): adjust_varargs copies
+       the fixed parameters above the frame, so room for them is needed too. */
+    luaD_checkstack(L, p->maxstacksize + p->numparams);
     func = restorestack(L, funcr);
     if (!p->is_vararg) {  /* no varargs? */
       base = func + 1;
@@ -495,8 +497,14 @@ static void f_parser (lua_State *L, void *ud) {
   struct SParser *p = cast(struct SParser *, ud);
   int c = luaZ_lookahead(p->z);
   luaC_checkGC(L);
-  tf = ((c == LUA_SIGNATURE[0]) ? luaU_undump : luaY_parser)(L, p->z,
-                                                             &p->buff, p->name);
+  /* Artemis (Shiori): source only. Lua 5.1 has no bytecode verifier, so a precompiled
+     chunk can corrupt memory; every load path (luaL_loadbuffer, load, loadstring, ...)
+     comes through here. */
+  if (c == LUA_SIGNATURE[0]) {
+    luaO_pushfstring(L, "%s: precompiled chunks are not accepted", p->name);
+    luaD_throw(L, LUA_ERRSYNTAX);
+  }
+  tf = luaY_parser(L, p->z, &p->buff, p->name);
   cl = luaF_newLclosure(L, tf->nups, hvalue(gt(L)));
   cl->l.p = tf;
   for (i = 0; i < tf->nups; i++)  /* initialize eventual upvalues */
