@@ -4,6 +4,7 @@
 
 #include "shiori_video.h"
 
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -52,11 +53,13 @@ static int next_packet(ShioriTheora *v, ogg_packet *packet) {
     }
 }
 
-static void feed(ShioriTheora *v) {
+static int feed(ShioriTheora *v) {
     ogg_sync_init(&v->sync);
+    if (v->length > LONG_MAX) return 0;
     char *buffer = ogg_sync_buffer(&v->sync, (long)v->length);
+    if (!buffer) return 0;
     memcpy(buffer, v->data, v->length);
-    ogg_sync_wrote(&v->sync, (long)v->length);
+    return ogg_sync_wrote(&v->sync, (long)v->length) == 0;
 }
 
 /// Finds the Theora stream among the file's first pages and reads its three headers.
@@ -99,7 +102,7 @@ static int read_headers(ShioriTheora *v) {
 }
 
 static int start(ShioriTheora *v) {
-    feed(v);
+    if (!feed(v)) return 0;
     if (!read_headers(v)) return 0;
     if (v->info.pixel_fmt != TH_PF_420) return 0;
     v->decoder = th_decode_alloc(&v->info, v->setup);
@@ -122,7 +125,12 @@ static void stop(ShioriTheora *v) {
 
 ShioriTheora *shiori_theora_open(const unsigned char *data, size_t length) {
     ShioriTheora *v = calloc(1, sizeof *v);
+    if (!v) return NULL;
     v->data = malloc(length ? length : 1);
+    if (!v->data) {
+        free(v);
+        return NULL;
+    }
     memcpy(v->data, data, length);
     v->length = length;
     if (!start(v)) {
