@@ -109,7 +109,13 @@ public final class ArtemisInterpreter {
     var frames: [Frame] = []
     private var scripts: [String: ArtemisScript] = [:]
     nonisolated(unsafe) private var lua: OpaquePointer?
-    nonisolated(unsafe) private var luaHost = ArtemisLuaHost()
+    /// The callbacks the Lua state keeps a pointer to, so they live at a fixed address of their
+    /// own (not a property's, which `withUnsafePointer` only lends for the call).
+    nonisolated(unsafe) private let luaHost: UnsafeMutablePointer<ArtemisLuaHost> = {
+        let host = UnsafeMutablePointer<ArtemisLuaHost>.allocate(capacity: 1)
+        host.initialize(to: ArtemisLuaHost())
+        return host
+    }()
     private var reportedUnhandled: Set<String> = []
     /// Tags the game's tag filter is handling now. The older games' filters never see tags they
     /// issue themselves; the newer generation's (its Lua `tags` table) see any but their own
@@ -129,6 +135,8 @@ public final class ArtemisInterpreter {
 
     deinit {
         if let lua { artemis_lua_close(lua) }
+        luaHost.deinitialize(count: 1)
+        luaHost.deallocate()
     }
 
     /// `[reset]`: a fresh engine (new Lua state, no macros or variables) that keeps `g.`.
@@ -1076,22 +1084,22 @@ public final class ArtemisInterpreter {
     private func startLua(stageWidth: Int, stageHeight: Int) {
         // The Lua state lives no longer than the interpreter, so it holds it unretained.
         let context = Unmanaged.passUnretained(self)
-        luaHost.context = UnsafeMutableRawPointer(context.toOpaque())
-        luaHost.tag = { context, name, count, keys, values in
+        luaHost.pointee.context = UnsafeMutableRawPointer(context.toOpaque())
+        luaHost.pointee.tag = { context, name, count, keys, values in
             let interpreter = Unmanaged<ArtemisInterpreter>.fromOpaque(context!).takeUnretainedValue()
             MainActor.assumeIsolated { interpreter.luaTag(name: name!, count: Int(count), keys: keys!, values: values!) }
         }
-        luaHost.var = { context, name in
+        luaHost.pointee.var = { context, name in
             let interpreter = Unmanaged<ArtemisInterpreter>.fromOpaque(context!).takeUnretainedValue()
             // Unset variables read as "0" (first-boot checks rely on it).
             let value = MainActor.assumeIsolated { interpreter.value(of: luaString(name!, interpreter.fileSystem.encoding)) } ?? "0"
             return strdup(luaBytes(value, interpreter.fileSystem.encoding))
         }
-        luaHost.debug = { context, message in
+        luaHost.pointee.debug = { context, message in
             let interpreter = Unmanaged<ArtemisInterpreter>.fromOpaque(context!).takeUnretainedValue()
             MainActor.assumeIsolated { interpreter.host?.log("lua: \(luaString(message!, interpreter.fileSystem.encoding))") }
         }
-        luaHost.read_file = { context, path, length in
+        luaHost.pointee.read_file = { context, path, length in
             let interpreter = Unmanaged<ArtemisInterpreter>.fromOpaque(context!).takeUnretainedValue()
             guard let data = try? interpreter.fileSystem.data(luaString(path!, interpreter.fileSystem.encoding)) else { return nil }
             length?.pointee = data.count
@@ -1099,7 +1107,7 @@ public final class ArtemisInterpreter {
             data.withUnsafeBytes { buffer.update(from: $0.bindMemory(to: CChar.self).baseAddress!, count: data.count) }
             return buffer
         }
-        luaHost.script_stack = { context in
+        luaHost.pointee.script_stack = { context in
             let interpreter = Unmanaged<ArtemisInterpreter>.fromOpaque(context!).takeUnretainedValue()
             let text = MainActor.assumeIsolated {
                 // Outermost first; the current position is the last entry (stacks[#stacks]).
@@ -1107,20 +1115,20 @@ public final class ArtemisInterpreter {
             }
             return strdup(luaBytes(text, interpreter.fileSystem.encoding))
         }
-        luaHost.unsupported = { context, method in
+        luaHost.pointee.unsupported = { context, method in
             let interpreter = Unmanaged<ArtemisInterpreter>.fromOpaque(context!).takeUnretainedValue()
             MainActor.assumeIsolated {
                 let name = "e:" + String(cString: method!)
                 if interpreter.reportedUnhandled.insert(name).inserted { interpreter.host?.log("unsupported \(name) at \(interpreter.location)") }
             }
         }
-        luaHost.mouse_point = { context, x, y in
+        luaHost.pointee.mouse_point = { context, x, y in
             let interpreter = Unmanaged<ArtemisInterpreter>.fromOpaque(context!).takeUnretainedValue()
             let point = MainActor.assumeIsolated { interpreter.pointer }
             x?.pointee = point.x
             y?.pointee = point.y
         }
-        luaHost.query = { context, name, count, args, length in
+        luaHost.pointee.query = { context, name, count, args, length in
             let interpreter = Unmanaged<ArtemisInterpreter>.fromOpaque(context!).takeUnretainedValue()
             let encoding = interpreter.fileSystem.encoding
             let arguments = (0 ..< Int(count)).map { luaString(args![$0]!, encoding) }
@@ -1132,12 +1140,12 @@ public final class ArtemisInterpreter {
             bytes.withUnsafeBytes { buffer.update(from: $0.bindMemory(to: CChar.self).baseAddress!, count: bytes.count) }
             return buffer
         }
-        luaHost.set_event_handler = { context, event, function in
+        luaHost.pointee.set_event_handler = { context, event, function in
             let interpreter = Unmanaged<ArtemisInterpreter>.fromOpaque(context!).takeUnretainedValue()
             let name = String(cString: event!), value = luaString(function!, interpreter.fileSystem.encoding)
             MainActor.assumeIsolated { interpreter.luaEventHandlers[name] = value.isEmpty ? nil : value }
         }
-        lua = withUnsafePointer(to: &luaHost) { artemis_lua_open($0) }
+        lua = artemis_lua_open(luaHost)
         artemis_lua_set_number(lua, "sc_width", Double(stageWidth))
         artemis_lua_set_number(lua, "sc_height", Double(stageHeight))
     }
