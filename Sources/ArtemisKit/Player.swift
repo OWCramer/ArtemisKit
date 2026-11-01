@@ -840,10 +840,10 @@ public final class ArtemisPlayer: ArtemisHost {
         case "touchHold":
             return nil
         case "clipboard":
-            media?.copyToClipboard(first)
+            media?.copyToClipboard(String(first.prefix(Self.clipboardLimit)))
             return nil
         case "openURL":
-            if let url = URL(string: first) { media?.openURL(url) }
+            if let url = Self.webURL(first) { media?.openURL(url) }
             return nil
         default:
             if reportedLuaQueries.insert(name).inserted { record("unsupported Lua query \(name)") }
@@ -1142,7 +1142,7 @@ public final class ArtemisPlayer: ArtemisHost {
         case "backloglayer":
             backlogLayer(tag)
         case "openbrowser":
-            if let url = tag["url"].flatMap(URL.init(string:)) { media?.openURL(url) }
+            if let url = tag["url"].flatMap(Self.webURL) { media?.openURL(url) }
         case "vibrate":
             media?.vibrate()
         case "callnative":
@@ -1703,6 +1703,16 @@ public final class ArtemisPlayer: ArtemisHost {
     }
 
     // MARK: Saves
+
+    /// Games open their web pages and nothing else: http and https links only.
+    static func webURL(_ string: String) -> URL? {
+        guard let url = URL(string: string), let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https", url.host?.isEmpty == false else { return nil }
+        return url
+    }
+
+    /// The most a game puts on the clipboard (characters).
+    static let clipboardLimit = 4096
 
     private var saveRoot: URL { savePath ?? fileSystem.gameRoot.appendingPathComponent("savedata", isDirectory: true) }
 
