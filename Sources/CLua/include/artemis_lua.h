@@ -32,7 +32,8 @@ typedef struct ArtemisLuaHost {
     char *(*query)(void *context, const char *name, int count, const char *const *args, size_t *length);
 } ArtemisLuaHost;
 
-/// A Lua 5.1 state with the standard libraries, `e`, and the archive-backed io.open.
+/// A sandboxed Lua 5.1 state (base without dofile/loadfile, table, string, math, os time and
+/// date, an archive-backed read-only io and require), `e`. Precompiled chunks are refused.
 /// `host` must outlive the state.
 lua_State *artemis_lua_open(const ArtemisLuaHost *host);
 void artemis_lua_close(lua_State *L);

@@ -34,6 +34,6 @@ let package = Package(
         ),
         // Developer tool: lists, extracts and inventories a game's archives from the Mac.
         .executableTarget(name: "artemis-cli", dependencies: ["ArtemisKit"]),
-        .testTarget(name: "ArtemisKitTests", dependencies: ["ArtemisKit"]),
+        .testTarget(name: "ArtemisKitTests", dependencies: ["ArtemisKit", "CLua"]),
     ]
 )

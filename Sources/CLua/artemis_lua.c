@@ -20,22 +20,29 @@ static const ArtemisLuaHost *host_of(lua_State *L) {
     return host;
 }
 
+/// strdup that raises a Lua error rather than returning NULL.
+static char *checked_strdup(lua_State *L, const char *s) {
+    char *copy = strdup(s ? s : "");
+    if (!copy) luaL_error(L, "not enough memory");
+    return copy;
+}
+
 /// A copy of the value at `index` as a tag attribute: numbers as Lua prints them,
 /// booleans as 1/0, anything else empty. Caller frees.
 static char *copy_value(lua_State *L, int index) {
     switch (lua_type(L, index)) {
     case LUA_TBOOLEAN:
-        return strdup(lua_toboolean(L, index) ? "1" : "0");
+        return checked_strdup(L, lua_toboolean(L, index) ? "1" : "0");
     case LUA_TNUMBER: {
         lua_pushvalue(L, index); // convert a copy, never the iteration key
-        char *copy = strdup(lua_tostring(L, -1));
+        char *copy = checked_strdup(L, lua_tostring(L, -1));
         lua_pop(L, 1);
         return copy;
     }
     case LUA_TSTRING:
-        return strdup(lua_tostring(L, index));
+        return checked_strdup(L, lua_tostring(L, index));
     default:
-        return strdup("");
+        return checked_strdup(L, "");
     }
 }
 
@@ -53,15 +60,26 @@ static int collect_pairs(lua_State *L, int table, char ***keys_out, char ***valu
     int capacity = 16, count = 0;
     char **keys = malloc(sizeof(char *) * capacity);
     char **values = malloc(sizeof(char *) * capacity);
+    if (!keys || !values) {
+        free(keys);
+        free(values);
+        return luaL_error(L, "not enough memory");
+    }
     lua_pushnil(L);
     while (lua_next(L, table) != 0) {
         if (lua_type(L, -2) == LUA_TSTRING) {
             if (count == capacity) {
                 capacity *= 2;
-                keys = realloc(keys, sizeof(char *) * capacity);
-                values = realloc(values, sizeof(char *) * capacity);
+                char **more_keys = realloc(keys, sizeof(char *) * capacity);
+                if (more_keys) keys = more_keys;
+                char **more_values = realloc(values, sizeof(char *) * capacity);
+                if (more_values) values = more_values;
+                if (!more_keys || !more_values) {
+                    free_pairs(count, keys, values);
+                    return luaL_error(L, "not enough memory");
+                }
             }
-            keys[count] = strdup(lua_tostring(L, -2));
+            keys[count] = checked_strdup(L, lua_tostring(L, -2));
             values[count] = copy_value(L, -1);
             count++;
         }
@@ -78,7 +96,7 @@ static int e_tag(lua_State *L) {
     const ArtemisLuaHost *host = host_of(L);
     lua_rawgeti(L, 2, 1);
     if (!lua_isstring(L, -1)) return luaL_error(L, "e:tag needs a tag name as its first element");
-    char *name = strdup(lua_tostring(L, -1));
+    char *name = checked_strdup(L, lua_tostring(L, -1));
     lua_pop(L, 1);
     char **keys, **values;
     int count = collect_pairs(L, 2, &keys, &values);
@@ -224,6 +242,7 @@ static int artemis_query(lua_State *L) {
     const char *name = luaL_checkstring(L, 1);
     int count = lua_gettop(L) - 1;
     const char **args = malloc(sizeof(char *) * (count > 0 ? count : 1));
+    if (!args) return luaL_error(L, "not enough memory");
     for (int i = 0; i < count; i++) {
         // tostring copies for numbers and booleans live on the stack until we return.
         if (lua_isboolean(L, i + 2)) {
@@ -476,7 +495,72 @@ static const char *IO_PRELUDE =
     "  function f:seek() return pos - 1 end\n"
     "  return f\n"
     "end\n"
-    "io.lines = function(path) local f = assert(io.open(path)); return f:lines() end\n";
+    "io.lines = function(path) local f = assert(io.open(path)); return f:lines() end\n"
+    "io.close = function(f) if f then return f:close() end return true end\n"
+    // `require` over the same reader: modules come from the game's files, never the host's.
+    "local loaded = {}\n"
+    "require = function(name)\n"
+    "  name = tostring(name)\n"
+    "  if loaded[name] ~= nil then return loaded[name] end\n"
+    "  local path = name:find('%.lua$') and name or (name:gsub('%.', '/') .. '.lua')\n"
+    "  local s = read(path)\n"
+    "  if not s then error(\"module '\" .. name .. \"' not found\", 2) end\n"
+    "  local chunk = assert(loadstring(s, '@' .. path))\n"
+    "  local result = chunk(name)\n"
+    "  if result == nil then result = true end\n"
+    "  loaded[name] = result\n"
+    "  return result\n"
+    "end\n";
+
+static const char *TRACEBACK_KEY = "artemis.traceback";
+
+static void open_library(lua_State *L, const char *name, lua_CFunction open) {
+    lua_pushcfunction(L, open);
+    lua_pushstring(L, name);
+    lua_call(L, 1, 0);
+}
+
+static void remove_field(lua_State *L, const char *table, const char *field) {
+    lua_getglobal(L, table);
+    if (lua_istable(L, -1)) {
+        lua_pushnil(L);
+        lua_setfield(L, -2, field);
+    }
+    lua_pop(L, 1);
+}
+
+/// Game scripts get only what they can't misuse: base (without dofile/loadfile), table,
+/// string, math, a read-only `io` over the game's files (IO_PRELUDE), `require` over the same
+/// reader, and the clock, date and stubbed execute parts of `os`. No package, no debug, no
+/// way to reach the host's files, environment or process.
+static void open_sandboxed_libraries(lua_State *L) {
+    open_library(L, "", luaopen_base);
+    open_library(L, LUA_TABLIBNAME, luaopen_table);
+    open_library(L, LUA_STRLIBNAME, luaopen_string);
+    open_library(L, LUA_MATHLIBNAME, luaopen_math);
+    lua_pushnil(L);
+    lua_setglobal(L, "dofile");
+    lua_pushnil(L);
+    lua_setglobal(L, "loadfile");
+
+    // os: time and date only; os.execute is a stub that reports failure (loslib.c).
+    open_library(L, LUA_OSLIBNAME, luaopen_os);
+    static const char *const os_removed[] = {"exit", "getenv", "remove", "rename", "tmpname", "setlocale", NULL};
+    for (const char *const *name = os_removed; *name; name++) remove_field(L, LUA_OSLIBNAME, *name);
+
+    // debug.traceback for error messages, kept out of the scripts' reach.
+    open_library(L, LUA_DBLIBNAME, luaopen_debug);
+    lua_getglobal(L, LUA_DBLIBNAME);
+    lua_getfield(L, -1, "traceback");
+    lua_setfield(L, LUA_REGISTRYINDEX, TRACEBACK_KEY);
+    lua_pop(L, 1);
+    lua_pushnil(L);
+    lua_setglobal(L, LUA_DBLIBNAME);
+
+    // io is filled in by IO_PRELUDE.
+    lua_newtable(L);
+    lua_setglobal(L, LUA_IOLIBNAME);
+}
 
 /// ARTEMIS_LUA_CALLS=1 (debugging): every Lua function call to stdout.
 /// ARTEMIS_LUA_LINES=<file part>: every line run in matching chunks.
@@ -495,7 +579,7 @@ static void trace_calls(lua_State *L, lua_Debug *ar) {
 
 lua_State *artemis_lua_open(const ArtemisLuaHost *host) {
     lua_State *L = luaL_newstate();
-    luaL_openlibs(L);
+    open_sandboxed_libraries(L);
     if (getenv("ARTEMIS_LUA_CALLS") || getenv("ARTEMIS_LUA_LINES")) {
         lua_sethook(L, trace_calls, (getenv("ARTEMIS_LUA_CALLS") ? LUA_MASKCALL : 0) | (getenv("ARTEMIS_LUA_LINES") ? LUA_MASKLINE : 0), 0);
     }
@@ -557,10 +641,7 @@ void artemis_lua_set_number(lua_State *L, const char *name, double value) {
 /// Error handler: the message with a Lua traceback (debug.traceback), so a failing call
 /// says where in the game's scripts it came from.
 static int add_traceback(lua_State *L) {
-    lua_getglobal(L, "debug");
-    if (!lua_istable(L, -1)) { lua_pop(L, 1); return 1; }
-    lua_getfield(L, -1, "traceback");
-    lua_remove(L, -2);
+    lua_getfield(L, LUA_REGISTRYINDEX, TRACEBACK_KEY);
     if (!lua_isfunction(L, -1)) { lua_pop(L, 1); return 1; }
     lua_pushvalue(L, 1);
     lua_pushinteger(L, 2);
@@ -584,6 +665,10 @@ char *artemis_lua_run(lua_State *L, const char *code, size_t length, const char 
 /// Pushes the global at a dotted path (a.b.c), or nil.
 static void push_dotted(lua_State *L, const char *path) {
     char *copy = strdup(path);
+    if (!copy) {
+        lua_pushnil(L);
+        return;
+    }
     char *part = strtok(copy, ".");
     lua_pushvalue(L, LUA_GLOBALSINDEX);
     while (part) {
