@@ -133,7 +133,7 @@ public final class ArtemisLayer {
     /// Alpha (0...255) of the shown image at a point in layer pixels; 255 for colour layers.
     func alpha(at point: CGPoint) -> Double {
         guard let image = maskedImage else { return 255 }
-        let x = Int(point.x + (clip?.minX ?? 0)), y = Int(point.y + (clip?.minY ?? 0))
+        let x = Int(saturating: point.x + (clip?.minX ?? 0)), y = Int(saturating: point.y + (clip?.minY ?? 0))
         guard x >= 0, y >= 0, x < image.width, y < image.height else { return 0 }
         var pixel: [UInt8] = [0, 0, 0, 0]
         guard let context = CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
@@ -243,7 +243,7 @@ public struct ArtemisTween {
         if elapsed < 0 { return (from, false) }
         guard duration > 0 else { return (endValue, plays != nil) }
         let cycleLength = duration + loopDelay
-        let cycle = Int(floor(elapsed / cycleLength))
+        let cycle = Int(saturating: floor(elapsed / cycleLength))
         if let plays, cycle >= plays { return (endValue, true) }
         var t = min(1, (elapsed - Double(cycle) * cycleLength) / duration)
         if let plays, cycle == plays - 1, t >= 1 { return (endValue, true) }
@@ -606,8 +606,8 @@ public final class ArtemisStage {
         let to = tag.number("to", default: from)
         let duration = tag.number("msec", default: tag.number("time"))
         let delay = tag.number("delay")
-        let yoyoCount = Int(tag.number("yoyo"))
-        let loop = yoyoCount != 0 ? yoyoCount : Int(tag.number("loop"))
+        let yoyoCount = Int(saturating: tag.number("yoyo"))
+        let loop = yoyoCount != 0 ? yoyoCount : Int(saturating: tag.number("loop"))
         // In a [tweenset], each tween starts when the one before it ends.
         let start = (tweenSet.map { max($0.cursor, now) } ?? now) + delay
         if tweenSet == nil { tweens.removeAll { $0.layer == id && $0.property == property } }
@@ -731,7 +731,7 @@ public final class ArtemisStage {
             layer.left = 0; layer.top = 0; layer.alpha = 255; layer.xscale = 100; layer.yscale = 100
             layer.rotate = 0; layer.visible = true; layer.color = nil
             var anime = ArtemisAnime()
-            anime.loop = tag["loop"].flatMap { Int(ArtemisValue.number(from: $0) ?? -1) } ?? -1
+            anime.loop = tag["loop"].flatMap { Int(saturating: ArtemisValue.number(from: $0) ?? -1) } ?? -1
             anime.frames = [frame(tag, time: 0)]
             layer.anime = anime
             if let image = anime.frames[0].image {
@@ -777,7 +777,7 @@ public final class ArtemisStage {
             }
             guard let end = anime.endTime, end > 0 else { continue }
             var elapsed = time - anime.started
-            let cycle = Int(floor(elapsed / end))
+            let cycle = Int(saturating: floor(elapsed / end))
             let plays = anime.loop < 0 ? Int.max : max(1, anime.loop)
             if cycle >= plays { elapsed = end - 0.001 } else { elapsed -= Double(cycle) * end }
             let index = anime.frames.lastIndex { $0.time <= elapsed } ?? 0

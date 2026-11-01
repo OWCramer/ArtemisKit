@@ -807,7 +807,7 @@ public final class ArtemisPlayer: ArtemisHost {
             }
         case "overrideKey":
             let key = first.isEmpty ? "*" : first
-            if arguments.count > 1, let status = Double(arguments[1]).map({ Int($0) }), status >= 0 {
+            if arguments.count > 1, let status = Double(arguments[1]).map({ Int(saturating: $0) }), status >= 0 {
                 keyOverrides[key] = status
                 if status == 32, clickKeys?.contains(key) == true { clickKeyPressed = true }
             } else {
@@ -966,7 +966,7 @@ public final class ArtemisPlayer: ArtemisHost {
                 textImages[id] = nil
                 continue
             }
-            let count = Int(layer.revealed)
+            let count = Int(saturating: layer.revealed)
             let typing = count < layer.text.count
             let parities: [Int?] = typing ? [0, 1] : [nil]
             for parity in parities {
@@ -1158,7 +1158,7 @@ public final class ArtemisPlayer: ArtemisHost {
             interpreter.variables[tag["name"] ?? ""] = String(backlogPages.count)
         case "system:get_backlog_tags":
             let name = tag["name"] ?? ""
-            let index = Int(tag.number("page"))
+            let index = Int(saturating: tag.number("page"))
             let page = index >= 0 && index < backlogPages.count ? backlogPages[index] : []
             let tags = tag["allfont"] == "1" ? page : page.filter { !$0.hasPrefix("font,") }
             for (i, data) in tags.enumerated() { interpreter.variables["\(name).\(i)"] = data }
@@ -1634,7 +1634,7 @@ public final class ArtemisPlayer: ArtemisHost {
         let total = backlogMargins.top + heights.reduce(0, +)
             + Double(max(0, heights.count - 1)) * backlogMargins.middle + backlogMargins.bottom
         backlogImageHeight = max(total, 1)
-        let width = Int(stage.width), height = Int(backlogImageHeight.rounded(.up))
+        let width = Int(stage.width), height = Int(saturating: backlogImageHeight.rounded(.up))
         guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                                       space: CGColorSpace(name: CGColorSpace.sRGB)!,
                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }

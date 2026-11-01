@@ -25,4 +25,22 @@ import Testing
     @Test func wholeNumbersDivideAsIntegers() throws {
         #expect(try eval("(i - 1) / 4", ["i": "7"]) == "1")
     }
+
+    @Test func refusesDeepNesting() throws {
+        #expect(try eval(String(repeating: "(", count: 20) + "1" + String(repeating: ")", count: 20)) == "1")
+        #expect(throws: ExpressionError.self) {
+            try eval(String(repeating: "(", count: 100_000) + "1" + String(repeating: ")", count: 100_000))
+        }
+        #expect(throws: ExpressionError.self) { try eval(String(repeating: "!", count: 100_000) + "1") }
+    }
+
+    @Test func saturatingConversionNeverTraps() {
+        #expect(Int(saturating: 3.9) == 3)
+        #expect(Int(saturating: -3.9) == -3)
+        #expect(Int(saturating: .nan) == 0)
+        #expect(Int(saturating: .infinity) == .max)
+        #expect(Int(saturating: -.infinity) == .min)
+        #expect(Int(saturating: 1e300) == .max)
+    }
+
 }

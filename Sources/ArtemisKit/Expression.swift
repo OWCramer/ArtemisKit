@@ -180,6 +180,11 @@ public enum ArtemisExpression {
         let tokens: [Token]
         let lookup: (String) -> String?
         var position = 0
+        /// Nesting (parentheses, computed names, prefix operators), capped so a hostile
+        /// expression can't exhaust the stack (a debug build on a 512 KB thread overflows
+        /// near 150; scripts nest a few levels).
+        var depth = 0
+        static let maximumDepth = 64
 
         init(tokens: [Token], lookup: @escaping (String) -> String?) {
             self.tokens = tokens
@@ -197,7 +202,14 @@ public enum ArtemisExpression {
             return o
         }
 
+        mutating func enter() throws {
+            depth += 1
+            if depth > Self.maximumDepth { throw ExpressionError(description: "expression nested too deeply") }
+        }
+
         mutating func parseOr() throws -> ArtemisValue {
+            try enter()
+            defer { depth -= 1 }
             var left = try parseAnd()
             while peekOp() == "||" || peekName("or") {
                 position += 1
@@ -298,6 +310,8 @@ public enum ArtemisExpression {
         }
 
         mutating func parseUnary() throws -> ArtemisValue {
+            try enter()
+            defer { depth -= 1 }
             if peekOp() == "!" || peekName("not") {
                 position += 1
                 return .number(try parseUnary().isTrue ? 0 : 1)
@@ -346,6 +360,21 @@ public enum ArtemisExpression {
             case let .op(o):
                 throw ExpressionError(description: "unexpected \(o)")
             }
+        }
+    }
+}
+
+extension Int {
+    /// `value` toward zero, clamped to Int's range (NaN is 0): numbers from game data never trap.
+    init(saturating value: Double) {
+        if value.isNaN {
+            self = 0
+        } else if value >= Double(Int.max) {
+            self = .max
+        } else if value <= Double(Int.min) {
+            self = .min
+        } else {
+            self = Int(value)
         }
     }
 }

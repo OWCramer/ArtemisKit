@@ -121,6 +121,9 @@ public final class ArtemisInterpreter {
     /// issue themselves; the newer generation's (its Lua `tags` table) see any but their own
     /// (`tags.system_info` issues [autoplay], which `tags.autoplay` handles).
     private var filteringTags: Set<String> = []
+    /// [tag data=...] running inside another, capped so nesting can't exhaust the stack.
+    private var tagDataDepth = 0
+    private static let maximumTagDataDepth = 32
     /// Commands run, for runaway-loop protection in headless runs.
     public private(set) var steps = 0
 
@@ -344,6 +347,11 @@ public final class ArtemisInterpreter {
             macros = macros.filter { $0.value.file.lowercased() != file }
         case "tag":
             // [tag data="name,key,value,..."]: runs any tag; backslash escapes commas.
+            guard tagDataDepth < Self.maximumTagDataDepth else {
+                throw ArtemisScriptError(description: "[tag] nested too deeply at \(location)")
+            }
+            tagDataDepth += 1
+            defer { tagDataDepth -= 1 }
             if let tag = Self.tag(fromData: tag["data"] ?? "") { try perform(tag) }
         case "debugprint", "debug", "debugreload":
             host?.log("debug: \(tag["data"] ?? tag.description)")
@@ -543,10 +551,16 @@ public final class ArtemisInterpreter {
     /// Index of the first interrupt frame (a button or the right-click menu), if any.
     var firstInterruptIndex: Int? { frames.firstIndex { $0.interrupt } }
 
+    /// A position from a save or e:setScriptStack, kept within the script (its end included).
+    static func clampedPC(_ pc: Int, in script: ArtemisScript) -> Int {
+        min(max(0, pc), script.commands.count)
+    }
+
     func restore(frames saved: [ArtemisSaveState.Frame], running: Bool = false) throws {
         frames = try saved.map {
-            Frame(script: try script($0.file), pc: $0.pc, locals: $0.locals, isMacro: $0.isMacro,
-                  interrupt: $0.interrupt, rightClick: $0.rightClick)
+            let script = try script($0.file)
+            return Frame(script: script, pc: Self.clampedPC($0.pc, in: script), locals: $0.locals, isMacro: $0.isMacro,
+                         interrupt: $0.interrupt, rightClick: $0.rightClick)
         }
         state = running ? .running : .waiting("loaded")
     }
@@ -744,8 +758,8 @@ public final class ArtemisInterpreter {
             return String(tag["mode"] == "1" ? source.count : byteCount(source))
         case "substr":
             let characters = Array(source)
-            var start = Int(tag.number("position", default: tag.number("start")))
-            var length = tag["length"].map { Int(ArtemisValue.number(from: $0) ?? 0) } ?? Int.max
+            var start = Int(saturating: tag.number("position", default: tag.number("start")))
+            var length = tag["length"].map { Int(saturating: ArtemisValue.number(from: $0) ?? 0) } ?? Int.max
             if tag["mode"] != "1" {
                 // Byte positions: convert to characters.
                 let startCharacters = self.characters(source, upToBytes: max(0, start))
@@ -757,7 +771,7 @@ public final class ArtemisInterpreter {
             }
             start = max(0, start)
             guard start < characters.count else { return "" }
-            let end = length == Int.max ? characters.count : min(characters.count, start + max(0, length))
+            let end = length == Int.max ? characters.count : start + min(characters.count - start, max(0, length))
             return String(characters[start ..< end])
         case "find":
             // Byte position of `string` in `source`, -1 when absent.
@@ -811,8 +825,8 @@ public final class ArtemisInterpreter {
             }
             return nil
         case "random":
-            let low = tag["min"].flatMap { ArtemisValue.number(from: $0) }.map { Int($0) } ?? 0
-            let high = tag["max"].flatMap { ArtemisValue.number(from: $0) }.map { Int($0) } ?? Int(Int32.max)
+            let low = tag["min"].flatMap { ArtemisValue.number(from: $0) }.map { Int(saturating: $0) } ?? 0
+            let high = tag["max"].flatMap { ArtemisValue.number(from: $0) }.map { Int(saturating: $0) } ?? Int(Int32.max)
             return String(Int.random(in: min(low, high) ... max(low, high)))
         case "unixtime":
             return String(Int(Date().timeIntervalSince1970))
@@ -955,7 +969,7 @@ public final class ArtemisInterpreter {
             // e:getScriptBlock{file=, index=}: command, line and parameters.
             let file = arguments.first ?? ""
             guard let script = file.isEmpty ? frames.last?.script : try? self.script(file),
-                  case let index = arguments.count > 1 ? Int(Double(arguments[1]) ?? -1) : 0,
+                  case let index = arguments.count > 1 ? Int(saturating: Double(arguments[1]) ?? -1) : 0,
                   index >= 0, index < script.commands.count else { return nil }
             let command = script.commands[index]
             var fields: [String]
@@ -982,13 +996,13 @@ public final class ArtemisInterpreter {
             var rebuilt: [Frame] = []
             for (depth, record) in records.enumerated() {
                 let parts = record.components(separatedBy: us)
-                guard parts.count == 2, let index = Double(parts[1]).map({ Int($0) }) else { continue }
+                guard parts.count == 2, let index = Double(parts[1]).map({ Int(saturating: $0) }) else { continue }
                 if depth < frames.count, frames[depth].script.path == parts[0] {
                     var frame = frames[depth]
-                    frame.pc = index
+                    frame.pc = Self.clampedPC(index, in: frame.script)
                     rebuilt.append(frame)
                 } else if let script = try? script(parts[0]) {
-                    rebuilt.append(Frame(script: script, pc: index, locals: [:], isMacro: false))
+                    rebuilt.append(Frame(script: script, pc: Self.clampedPC(index, in: script), locals: [:], isMacro: false))
                 }
             }
             if !rebuilt.isEmpty { frames = rebuilt }

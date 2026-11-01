@@ -203,7 +203,7 @@ public final class ArtemisVideo {
         if startTime == nil { startTime = time }
         if case let .mja(movie) = decoder {
             // Frames are whole JPEGs: show the one due now, skipping any in between.
-            var target = Int(((time - startTime!) * frameRate / 1000).rounded(.down))
+            var target = max(0, Int(saturating: ((time - startTime!) * frameRate / 1000).rounded(.down)))
             if target >= movie.frames.count {
                 guard loop else {
                     isFinished = true
@@ -217,10 +217,10 @@ public final class ArtemisVideo {
             image = frame
             return true
         }
-        var target = Int(((time - startTime!) * frameRate / 1000).rounded(.down))
+        var target = max(0, Int(saturating: ((time - startTime!) * frameRate / 1000).rounded(.down)))
         // Far behind (the clock jumped: skip mode, a paused app): carry on from the next
         // frame instead of decoding everything in between.
-        if target - framesDecoded > Int(frameRate) {
+        if target - framesDecoded > Int(saturating: frameRate) {
             startTime = time - Double(framesDecoded) * 1000 / frameRate
             target = framesDecoded
         }
@@ -265,9 +265,17 @@ public final class ArtemisVideo {
             latest = next
             framesDecoded += 1
         }
-        if let latest {
-            let count = Int(latest.y_stride) * height
-            lumaFrame = (Array(UnsafeBufferPointer(start: latest.y, count: count)), Int(latest.y_stride))
+        if let latest, let y = latest.y, Int(latest.width) >= width, Int(latest.height) >= height {
+            // Row by row, the picture only: the stride runs past the picture's last row
+            // (and may be negative), so reading stride × height overruns the plane.
+            let stride = Int(latest.y_stride)
+            var data = [UInt8](repeating: 0, count: width * height)
+            data.withUnsafeMutableBufferPointer { out in
+                for row in 0 ..< height {
+                    out.baseAddress!.advanced(by: row * width).update(from: y.advanced(by: row * stride), count: width)
+                }
+            }
+            lumaFrame = (data, width)
         }
     }
 
